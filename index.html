@@ -307,6 +307,21 @@ footer a,.sec a{color:var(--blue)}
           <p class="note" id="interNote"></p>
         </div>
       </details>
+      <details id="alikeDetails">
+        <summary><h3>Same first letter / first syllable</h3></summary>
+        <div class="scope">
+          <select id="alikeMode" class="btn small" aria-label="What the street names share">
+            <option value="letter">Same first letter</option>
+            <option value="syllable">Same or similar first syllable</option>
+          </select>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="btn small" id="btnAlikeMap" type="button">Show these on the map</button>
+            <button class="btn small" id="btnExportAlike" type="button">Export .txt</button>
+          </div>
+        </div>
+        <p class="note" id="alikeNote"></p>
+        <div class="tablewrap"><table id="alikeTable"></table></div>
+      </details>
       <details id="diagSixDetails">
         <summary><h3>Diagonals by 6-way corners</h3></summary>
         <div class="scope"><span></span><button class="btn small" id="btnExportDiagSix" type="button">Export .txt</button></div>
@@ -982,6 +997,34 @@ function findIntersections(N, elig){
   return out;
 }
 
+/* ---------- Intersections where every street's name starts alike ----------
+   The data carry no pronunciations, so syllable matches are a hand-judged list of the pairs that meet. */
+const ALIKE_SYLLABLES = {
+  "same": "ALBANY/ALBION ARCH/ARCHER ARTESIAN/ARTHUR BERNARD/BERTEAU BERNARD/BERWYN CABRINI/CANAL GLENLAKE/GLENWOOD GREENLEAF/GREENVIEW LE_MOYNE/LECLAIRE LEHIGH/LEOTI LEONA/LEOTI LEOTI/LEROY MELROSE/MELVINA MILTIMORE/MILWAUKEE NAGLE/NAPLES NAPER/NAPLES NAPOLEON/NAVARRE OAKDALE/OAKLEY OCONTO/ONARGA ODELL/ONARGA OGALLAH/ONARGA OKETO/OLYMPIA OKETO/ONARGA OLYMPIA/ONARGA OLYMPIA/ONEIDA OTSEGO/OTTAWA OVERHILL/OWEN OWEN/OZARK OZANAM/OZARK WASHINGTON/WASHTENAW WINCHESTER/WINNEMAC",
+  "soundalike": "BELL/BELLE_PLAINE KEELER/KEOKUK KERCHEVAL/KIRBY LAVERGNE/LE_MOYNE LEADER/LEOTI POTOMAC/PULASKI",
+  "same spelling": "CARPENTER/CARROLL ELIZABETH/ERIE LA_SALLE/LAFAYETTE LAWLER/LAWRENCE LE_MAI/LEOTI MARQUETTE/MARYLAND NAGLE/NAPOLEON NAPER/NAVARRE SHERIDAN/SHERWIN",
+  "borderline": "CARROLL/KARLOV KERBS/KERCHEVAL KINGSBURY/KINZIE LOLETA/LORON MONITOR/MONTROSE MONTICELLO/MONTROSE NASHOTAH/NAVARRE WALNUT/WOLCOTT WINCHESTER/WINONA WINONA/WINTHROP WOLCOTT/WOLFRAM",
+};
+const ALIKE_KIND = new Map(Object.entries(ALIKE_SYLLABLES).flatMap(([kind,list]) => list.split(" ").map(p=>[p.replace(/_/g," "),kind])));
+function alikeIntersections(N, elig, inters){
+  const letter=[], syllable=[];
+  for (const node of inters){
+    if (node.names.length<2) continue;
+    const bases = node.names.map(j=>N.baseNames[j]).sort(), kind = ALIKE_KIND.get(bases.join("/"));
+    const sameLetter = bases.every(b=>b[0]===bases[0][0]) && !/^\d/.test(bases[0]);
+    if (!sameLetter && !kind) continue;
+    if (new Set(bases.map(b=>b.split(" ")[0])).size<bases.length) continue;   // Congress / Congress Plaza: too close to be interesting
+    // node.names silently drops unnamed and facility legs; "every street" has to count them
+    if (new Set(node.feats.map(i=>N.nameIdx[i])).size!==node.names.length || node.names.some(j=>isRampStreet(N,j,elig))) continue;
+    const row = { ...node, names:node.names.slice().sort((a,b)=>N.upper[a]<N.upper[b]?-1:1), kind };
+    if (sameLetter) letter.push(row);
+    if (kind) syllable.push(row);
+  }
+  const key = r => r.names.map(j=>N.upper[j]).join("/");
+  for (const rows of [letter,syllable]) rows.sort((a,b)=>key(a)<key(b)?-1:key(a)>key(b)?1:0);
+  return { letter, syllable };
+}
+
 /* ---------- Diagonal vs. grid streets: 6-way corners, dead-end-free streets, and geographic order ---------- */
 const isDiagonal = (N, j) => N.sL[j]>1.5*FT_MI && (N.sDev[j]/N.sL[j])>12;
 function streetAnalysis(N, elig, inters){
@@ -1120,7 +1163,7 @@ function toFrame(lines){
 "use strict";
 const $ = id => document.getElementById(id);
 let NET=null, LISTS=[], MASK=null, ELIG=null, STATS=null, filterSig="";
-let INTERS=[], INTER_ROWS=[], ANALYSIS=null, GHOST=null, BOUNDARY=null;
+let INTERS=[], INTER_ROWS=[], ALIKE=null, ANALYSIS=null, GHOST=null, BOUNDARY=null;
 const ui = { sel:[], box:null, classOff:new Set(), statusOff:new Set(), colorMode:"grid", dead:false, ghost:false, tool:"pan", piecesOf:null, focusPiece:-1, interMarks:[], interSegs:new Set() };
 const view = { x:0, y:0, s:0.01 };
 let colors = {};
@@ -1214,6 +1257,7 @@ function recompute(){
     for (let i=0;i<NET.n;i++) ELIG[i] = (!ui.classOff.has(NET.clsIdx[i]) && !ui.statusOff.has(NET.statIdx[i])) ? 1 : 0;
     nameTotals(NET, ELIG);
     INTERS=findIntersections(NET, ELIG); renderIntersections();
+    ALIKE=alikeIntersections(NET, ELIG, INTERS); renderAlike();
     LISTS=notableLists(NET, ELIG, INTERS); renderLists();
     ANALYSIS=streetAnalysis(NET, ELIG, INTERS); renderAnalysis();
     GHOST=computeGhost(NET, ELIG, BOUNDARY);
@@ -1712,6 +1756,25 @@ function showIntersections(mode, degree){
   $("interDetails").open = true;
   $("interBox").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block:"start"});
 }
+
+/* Intersections where every street starts with the same letter, or a same/similar syllable */
+const alikeRows = () => ALIKE[$("alikeMode").value];
+const alikeMatch = r => $("alikeMode").value==="letter" ? NET.upper[r.names[0]][0] : r.kind;
+function renderAlike(){
+  const rows=alikeRows(), syl=$("alikeMode").value==="syllable";
+  $("alikeNote").textContent = `${fmt(rows.length)} intersections where every street's name starts with ${syl?"the same or a similar syllable":"the same letter"}, under the current class/status filters. ` +
+    (syl ? "Judged by ear and by hand, since the data have no pronunciations: \"soundalike\" is spelled differently, \"same spelling\" sounds different, and \"borderline\" is close or debatable. " : "") +
+    "Numbered streets and names sharing a whole first word are left out. A divided road can list one corner twice.";
+  $("alikeTable").innerHTML = `<tr><th class="r">#</th><th>Streets</th><th>${syl?"Match":"Letter"}</th><th>Near</th></tr>` +
+    rows.map((r,k)=>`<tr class="click" tabindex="0" data-k="${k}"><td class="r">${k+1}</td><td>${r.names.map(j=>esc(pretty(NET.names[j]))).join(" / ")}</td><td>${esc(alikeMatch(r))}</td><td class="num" style="font-size:.8rem;color:var(--muted)">${addrX(r.x)} · ${addrY(r.y)}</td></tr>`).join("");
+}
+$("alikeMode").onchange=renderAlike;
+$("alikeTable").onclick=e=>{ const tr=e.target.closest("tr[data-k]"); if (tr) focusIntersection(alikeRows()[+tr.dataset.k]); };
+$("alikeTable").onkeydown=e=>{ if (e.key==="Enter") $("alikeTable").onclick(e); };
+$("btnAlikeMap").onclick=()=>{ showIntersectionsOnMap(alikeRows()); say($("alikeNote").textContent); };
+$("btnExportAlike").onclick=()=>exportTxt(`chicago-same-first-${$("alikeMode").value}.txt`, [
+  `Intersections with the same first ${$("alikeMode").value} - Chicago Grid Lab`, "", "Streets\tMatch\tNear",
+  ...alikeRows().map(r=>`${r.names.map(j=>NET.names[j]).join(" / ")}\t${alikeMatch(r)}\t${addrX(r.x)}, ${addrY(r.y)}`)]);
 
 /* Plain-text export: used by the diagonals/no-dead-end/street-order tables below */
 function exportTxt(filename, lines){
