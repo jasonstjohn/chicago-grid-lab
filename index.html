@@ -1116,12 +1116,13 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
   const mi = ft => ft<FT_MI/2 ? `${groupNum(ft)} ft` : `${groupNum(ft/FT_MI,2)} miles`;
   const s = (n,one,many=one+"s") => `${groupNum(n)} ${n===1?one:many}`;
   const size = m => m ? m.size : 0;
+  const gaps = j => S.get(j).pieces>1 ? ", gaps included" : "";
 
   // Length. The shortest rank uses the Shortest-streets table's own pool, so the two always agree.
   const shortest=new Map(N.shortest.map(r=>[r.j,r.ft]));
-  M("length", all(j=>S.get(j).extent), (r,v)=>`${r("longest")} street, ${mi(v)} end to end`).always=true;
-  Object.assign(M("length", shortest, null, (r,v)=>`${r("shortest")} street, ${mi(v)} end to end`), { always:true, own:true });
-  M("length", all(j=>N.sL[j]), (r,v)=>`${r("longest")} street by actual pavement, ${mi(v)}`, (r,v)=>`${r("shortest")} street by actual pavement, ${mi(v)}`);
+  M("length", all(j=>S.get(j).extent), (r,v,j)=>`Spans ${r("greatest distance")} of any street, ${mi(v)} end to end${gaps(j)}`).always=true;
+  Object.assign(M("length", shortest, null, (r,v,j)=>`${r("shortest")} street, ${mi(v)} end to end${gaps(j)}`), { always:true, own:true });
+  M("length", all(j=>N.sL[j]), (r,v)=>`Has ${r("most")} mapped roadway, ${mi(v)}, counting both sides of divided stretches`, (r,v)=>`Has ${r("least")} mapped roadway, ${mi(v)}`);
   M("block", all(j=>S.get(j).block), (r,v)=>`${r("longest")} single stretch between mapped junctions, ${mi(v)}`);
   // Connections
   M("connections", all(j=>inter.get(j)||0), (r,v)=>`Has ${s(v,"intersection")}${r.also("most")}`, (r,v)=>v ? `Has only ${s(v,"intersection")}${r.also("fewest")}` : "Has no intersections with another named street");
