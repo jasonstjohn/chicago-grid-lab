@@ -73,6 +73,10 @@ button,input,select{font:inherit;color:inherit}
 .chip.ex{font-style:italic}
 .answer{margin:0;font-size:.95rem;max-width:80ch}
 .answer:empty{display:none}
+.answer ol{margin:6px 0;padding-left:1.8em;display:grid;gap:3px}
+.answer li small{color:var(--muted);white-space:nowrap}
+.answer summary{cursor:pointer;color:var(--muted)}
+.btn:disabled{opacity:.45;cursor:default}
 .sel{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .selchip{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:2px 4px 2px 10px;font-size:.84rem;font-weight:600;background:var(--bg);border:1.5px solid var(--sw,var(--ink))}
 .selchip i{width:9px;height:9px;border-radius:50%;background:var(--sw)}
@@ -149,6 +153,7 @@ svg text{fill:var(--muted);font-family:var(--body);font-size:11px}
 footer{padding-block:24px 40px;color:var(--muted);font-size:.86rem;display:grid;gap:8px;max-width:90ch}
 footer a,.sec a{color:var(--blue)}
 @media (max-width:860px){
+  .askrow{flex-wrap:wrap} .askbox{flex-basis:100%}
   .work{grid-template-columns:minmax(0,1fr)}
   .mapwrap{position:relative;height:64vh;border-right:0;border-bottom:1px solid var(--rule)}
   .figs .v{font-size:2rem}
@@ -187,12 +192,13 @@ footer a,.sec a{color:var(--blue)}
       <ul class="suggest" id="suggest" role="listbox" hidden></ul>
     </div>
     <button class="btn primary" type="submit">Show</button>
+    <button class="btn" id="btnTrivia" type="button" disabled>Grid trivia</button>
     <button class="btn small" id="btnClear" type="button">Clear</button>
   </form>
   <div class="examples" id="examples"><span class="label">Try</span></div>
   <div class="lists" id="lists"><span class="label">Notable lists</span></div>
   <div class="sel" id="selRow" hidden><span class="label">Showing</span><span class="sel" id="selChips"></span><button class="btn small" id="btnWhole" type="button">Show whole grid</button></div>
-  <p class="answer" id="answer" aria-live="polite"></p>
+  <div class="answer" id="answer" aria-live="polite"></div>
 </section>
 
 <main class="work">
@@ -792,11 +798,15 @@ const ODD_NAME = /RAMP|TURN|ACCESS|BUSWAY|PRIVATE|UNKNOWN|AIRPORT|LEVEL|^I\d|^LS
 // facility names like "LOWERLEVELT1", which have no boundary around the keyword either.
 const ODD_NAME_EXCEPT = new Set(["CLEVELAND"]);
 const isOddName = key => ODD_NAME.test(key) && !ODD_NAME_EXCEPT.has(key);
-// A street is a ramp if ANY of its eligible segments carries a ramp STREET_TYP - same all-or-nothing
-// rule shortestStreets() already applies, just not yet applied to the shared "ordinary street" filter
-// used by notableLists()/streetAnalysis(). Needed because a ramp's own name doesn't always say RAMP
-// (e.g. "Stevenson Ib Lsd Sb", STREET_TYP "ER"), so isOddName's text match alone misses it.
-const isRampStreet = (N, j, elig) => N.typeField && eligibleFeats(N, j, elig).some(i => ODD_TYPES.has(String(N.props[i][N.typeField]??"").trim().toUpperCase()));
+// A street is a ramp if most of its eligible length carries a ramp STREET_TYP. Needed because a ramp's
+// own name doesn't always say RAMP (e.g. "Stevenson Ib Lsd Sb", STREET_TYP "ER"). Not "any segment":
+// one stray ramp code out of 391 segments would drop Western Ave, the longest street in the city.
+function isRampStreet(N, j, elig){
+  if (!N.typeField) return false;
+  let ramp=0, all=0;
+  for (const i of eligibleFeats(N,j,elig)){ all+=N.len[i]; if (ODD_TYPES.has(String(N.props[i][N.typeField]??"").trim().toUpperCase())) ramp+=N.len[i]; }
+  return ramp>all/2;
+}
 const EXIST_CLASSES = new Set(["1","2","3","4","5","7","9"]);   // everything that exists as a street
 function streetExtent(N, feats){
   let n=0, mx=0, my=0;
@@ -1075,7 +1085,125 @@ function streetAnalysis(N, elig, inters){
   return { diag, noDead, geos, order:{ ns, ewNorth, ewSouth }, az, fewInter, isolation };
 }
 
+/* ---------- Grid trivia: what's unusual about one street ----------
+   Rarity = the share of streets at least as extreme as this one on that fact, ties included (for a
+   yes/no fact, the share of streets it's true of). Facts carry street indices in `streets`, shown where
+   the text has "{}"; the interface block turns them into names. */
+function triviaTable(N, elig, inters, analysis, alike, boundary){
+  const J=analysis.az, deg=nodeDegrees(N,elig), measures=[], flags=[];
+  const M = (family, value, hi, lo) => { const m={ family, value, hi, lo, sorted:null }; measures.push(m); return m; };
+  const link = (rows, minSize=2) => {   // street -> the distinct other streets it meets in these corners
+    const out=new Map();
+    for (const r of rows) if (r.names.length>=minSize) for (const j of r.names){ if (!out.has(j)) out.set(j,new Set()); for (const k of r.names) if (k!==j) out.get(j).add(k); }
+    return out;
+  };
+  const meets=link(inters), syl=link(alike.syllable), letter=link(alike.letter);
+  const inter=new Map(analysis.fewInter.map(r=>[r.j,r.count])), five=new Map();
+  for (const n of inters) if (n.deg>=5) for (const j of n.names) five.set(j,(five.get(j)||0)+1);
+  const S=new Map();
+  for (const j of J){
+    const feats=eligibleFeats(N,j,elig), extent=streetExtent(N,feats).extent, seen=new Set(); let dead=0, edge=0;
+    for (const i of feats) for (const e of [0,2]){
+      const x=N.ep[i*4+e], y=N.ep[i*4+e+1], k=Math.round(x)*1e7+Math.round(y);
+      if (deg.get(k)!==1 || seen.has(k)) continue; seen.add(k);
+      if (boundary && distToBoundary(boundary,x,y)<=DEAD_END_BOUNDARY_TOL_FT) edge++; else dead++;
+    }
+    const types = N.typeField ? [...new Set(feats.map(i=>String(N.props[i][N.typeField]??"").trim()).filter(t=>t && !ODD_TYPES.has(t.toUpperCase())))] : [];
+    S.set(j,{ extent, dead, edge, types, pieces:pieceGroups(N,feats).length, block:Math.max(...feats.map(i=>N.len[i])) });
+  }
+  const all = f => new Map(J.map(j=>[j,f(j)]));
+  const some = f => new Map(J.map(j=>[j,f(j)]).filter(([,v])=>v!==null));
+  const mi = ft => ft<FT_MI/2 ? `${groupNum(ft)} ft` : `${groupNum(ft/FT_MI,2)} miles`;
+  const s = (n,one,many=one+"s") => `${groupNum(n)} ${n===1?one:many}`;
+  const size = m => m ? m.size : 0;
+
+  // Length. The shortest rank uses the Shortest-streets table's own pool, so the two always agree.
+  const shortest=new Map(N.shortest.map(r=>[r.j,r.ft]));
+  M("length", all(j=>S.get(j).extent), (r,v)=>`${r("longest")} street, ${mi(v)} end to end`).always=true;
+  Object.assign(M("length", shortest, null, (r,v)=>`${r("shortest")} street, ${mi(v)} end to end`), { always:true, own:true });
+  M("length", all(j=>N.sL[j]), (r,v)=>`${r("longest")} street by actual pavement, ${mi(v)}`, (r,v)=>`${r("shortest")} street by actual pavement, ${mi(v)}`);
+  M("block", all(j=>S.get(j).block), (r,v)=>`${r("longest")} single stretch between mapped junctions, ${mi(v)}`);
+  // Connections
+  M("connections", all(j=>inter.get(j)||0), (r,v)=>`Has ${s(v,"intersection")}${r.also("most")}`, (r,v)=>v ? `Has only ${s(v,"intersection")}${r.also("fewest")}` : "Has no intersections with another named street");
+  const met=M("connections", all(j=>size(meets.get(j))), (r,v)=>`Meets ${s(v,"different street")}${r.also("most")}`, (r,v)=>v===0 ? "Never meets another named street" : v<=3 ? `Meets only ${v===1?"one other street":v+" other streets"}: {}` : `Meets just ${v} other streets${r.also("fewest")}`);
+  met.streets=j=>size(meets.get(j))<=3 ? [...(meets.get(j)||[])] : [];
+  M("corners", some(j=>five.get(j)||null), (r,v)=>`Has ${s(v,"corner")} where five or more legs meet${r.also("most")}`);
+  // Breaks
+  M("breaks", some(j=>S.get(j).pieces>1?S.get(j).pieces:null), (r,v)=>`Comes in ${v} separate pieces${r.also("most")}`);
+  M("breaks", some(j=>{ const x=S.get(j), g=1-N.sL[j]/x.extent; return x.pieces>1 && g>0.005 ? g : null; }), (r,v)=>`${Math.round(v*100)}% of its end-to-end span has no street at all, ${r("largest share missing")}`);
+  M("breaks", some(j=>S.get(j).pieces===1?S.get(j).extent:null), (r,v)=>`${r("longest")} street with no breaks, ${mi(v)}`).own=true;
+  // Ends
+  M("ends", some(j=>S.get(j).dead||null), (r,v)=>`Has ${s(v,"dead end")}${r.also("most")}`);
+  M("ends", some(j=>S.get(j).edge||null), (r,v)=>`Runs out at the city limit in ${s(v,"place")}${r.also("most")}`);
+  flags.push({ family:"ends", set:new Set(analysis.noDead), text:()=>"Over a mile long, and no piece of it ever dead-ends" });
+  // Shape
+  M("shape", some(j=>N.sL[j]>FT_MI?1-N.sC[j]/N.sL[j]:null), r=>`${r("most crooked")} street over a mile long`).own=true;
+  flags.push({ family:"shape", set:new Set(analysis.diag.map(r=>r.j)), text:()=>`One of only ${analysis.diag.length} long streets that run off the grid's angle` });
+  // Name sounds
+  M("sounds", some(j=>size(syl.get(j))||null), (r,v)=>`Meets {}, whose name${v===1?" starts":"s start"} much like its own`).streets=j=>[...syl.get(j)];
+  const same=M("sounds", some(j=>size(letter.get(j))||null), (r,v,j)=>`Meets ${v===1?"one street":v+" streets"} also starting with ${N.upper[j][0]}${v<=4?": {}":r.also("most same-letter matches of any street")}`);
+  same.streets=j=>size(letter.get(j))<=4 ? [...letter.get(j)] : [];
+  // The name itself (numbered streets have no initial or spelling to compare)
+  const worded=J.filter(j=>!/^\d/.test(N.baseNames[j])), byInitial=new Map(), letters=j=>N.baseNames[j].replace(/[^A-Z]/g,"").length;
+  for (const j of worded){ const c=N.baseNames[j][0]; if (!byInitial.has(c)) byInitial.set(c,new Set()); byInitial.get(c).add(j); }
+  // Counted against every street whose initial is at least this rare, or all 26 letters would look unusual
+  M("name", new Map(worded.map(j=>[j,byInitial.get(N.baseNames[j][0]).size])), null, (r,v,j)=>v===1 ? `The only street starting with ${N.baseNames[j][0]}` : `One of ${v} streets starting with ${N.baseNames[j][0]}`).own=true;
+  M("name", new Map(worded.map(j=>[j,letters(j)])), (r,v)=>`Has a ${v}-letter name${r.also("longest")}`, (r,v)=>`Has a ${v}-letter name${r.also("shortest")}`).own=true;
+  M("name", new Map(worded.map((j,k)=>[j,k])), r=>r.rank===1 ? "The last street alphabetically" : `The ${ord(r.rank)} street from the end of the alphabet`, r=>r.rank===1 ? "The first street alphabetically" : `The ${ord(r.rank)} street alphabetically`).own=true;
+  M("name", some(j=>S.get(j).types.length>1?S.get(j).types.length:null), (r,v,j)=>`Changes type along the way: ${S.get(j).types.map(t=>t[0]+t.slice(1).toLowerCase()).join(", ")}`);
+  // Position on the address grid
+  const geo=analysis.geos, line=new Map();
+  for (const [j,g] of geo) if (/^\d/.test(g.gridLine) && !/baseline/.test(g.gridLine)){ if (!line.has(g.gridLine)) line.set(g.gridLine,[]); line.get(g.gridLine).push(j); }
+  const at=j=>geo.get(j).gridLine;
+  M("position", new Map([...geo].filter(([,g])=>g.ns).map(([j,g])=>[j,g.pos])), (r,v,j)=>`${r("farthest east")} north–south street, at ${at(j)}`, (r,v,j)=>`${r("farthest west")} north–south street, at ${at(j)}`).own=true;
+  M("position", new Map([...geo].filter(([,g])=>!g.ns).map(([j,g])=>[j,g.pos])), (r,v,j)=>`${r("farthest north")} east–west street, at ${at(j)}`, (r,v,j)=>`${r("farthest south")} east–west street, at ${at(j)}`).own=true;
+  const partners=j=>(line.get(geo.get(j)?.gridLine)||[]).filter(k=>k!==j);
+  M("position", some(j=>partners(j).length||null), (r,v,j)=>`Shares its grid line, ${at(j)}, with {}`).streets=partners;
+  const mile=new Set(matchBase(N,MILE_LINES).filter(j=>S.has(j)));
+  flags.push({ family:"position", set:mile, text:j=>`One of ${mile.size} streets on the city's mile grid${geo.has(j)?`, at ${at(j)}`:""}` });
+
+  for (const m of measures) m.sorted=Float64Array.from(m.value.values()).sort();
+  return { pool:J.length, has:new Set(J), measures, flags };
+}
+/* Every fact that applies to street j, rarest first; `top` marks the rarest in each family */
+function streetTrivia(T, j){
+  if (!T.has.has(j)) return [];
+  const facts=[];
+  for (const m of T.measures){
+    if (!m.value.has(j)) continue;
+    const v=m.value.get(j), a=m.sorted;
+    let below=0, above=0; for (const x of a){ if (x<v) below++; else if (x>v) above++; }
+    const n=a.length, same=n-below-above, tied=same>1, hi=n-below, lo=n-above;
+    // Report only the rarer end, so "longest" and "shortest" never both appear. A measure with one end
+    // says nothing about a street in the other half.
+    const top = m.hi && (!m.lo || hi<=lo) ? "hi" : m.lo ? "lo" : null;
+    const count = top==="hi" ? hi : lo, rank = (top==="hi" ? above : below)+1;
+    // "some" measures leave out the streets with none, but rarity is still among all streets; `own`
+    // measures only make sense among the streets they cover (streets over a mile, named streets, ...)
+    const pool = m.own ? n : T.pool;
+    if (!(m.hi && m.lo) && !m.streets && count/pool>0.5) continue;
+    const r = w => rank===1 ? `${tied?"tied for the":"the"} ${w}` : `${tied?"tied for ":"the "}${ord(rank)} ${w}`;
+    r.rank = rank;
+    r.also = w => same>20 ? "" : `, ${r(w)}`;   // "tied for 493rd" with fifty others isn't worth saying
+    const text = m[top](r, v, j);
+    facts.push({ family:m.family, text:text[0].toUpperCase()+text.slice(1), streets:m.streets?m.streets(j):[], count, pool, always:!!m.always });
+  }
+  for (const f of T.flags) if (f.set.has(j)) facts.push({ family:f.family, text:f.text(j), streets:[], count:f.set.size, pool:T.pool, always:false });
+  facts.sort((a,b)=>a.count/a.pool-b.count/b.pool);
+  // End-to-end length always speaks for its family, so every street gets its "543rd shortest"
+  const lead=facts.find(f=>f.always), seen=new Set();
+  for (const f of facts){ f.top = f.family==="length" && lead ? f===lead : !seen.has(f.family); seen.add(f.family); }
+  return facts;
+}
+
 /* ---------- Plain-language queries ---------- */
+/* The one street a text names, or -1. An exact name wins; a bare number means the St, not the Pl. */
+function oneStreet(N, text){
+  const t=text.toUpperCase().replace(/\b(GRID|TRIVIA|ABOUT|FOR|ON)\b/g," ").replace(/\s+/g," ").trim(); if (!t) return -1;
+  const exact=N.upper.indexOf(t); if (exact>=0 && t!=="(UNNAMED)") return exact;
+  const hits=findStreets(N,t); if (new Set(hits.map(j=>N.baseNames[j])).size!==1) return -1;
+  return hits.find(j=>!/ PL$/i.test(N.keys[j])) ?? hits[0];
+}
 function findStreets(N, text){
   const U = " " + text.toUpperCase().replace(/[^A-Z0-9 ]/g," ").replace(/\s+/g," ") + " ";
   const hits = [];
@@ -1097,6 +1225,7 @@ function findStreets(N, text){
 function parseQuery(N, lists, text){
   const t = text.toLowerCase().trim();
   if (!t) return { kind:"none" };
+  if (/\btrivia\b/.test(t)) return { kind:"trivia", j:oneStreet(N, text) };
   if (/alphabetical/.test(t)) return { kind:"az" };
   const letterM = t.match(/\bstarts?(?:ing)?\s+with\s+(?:the\s+)?(?:letter\s+)?([a-z])\b/);
   if (letterM) return { kind:"letter", letter: letterM[1].toUpperCase() };
@@ -1163,7 +1292,7 @@ function toFrame(lines){
 "use strict";
 const $ = id => document.getElementById(id);
 let NET=null, LISTS=[], MASK=null, ELIG=null, STATS=null, filterSig="";
-let INTERS=[], INTER_ROWS=[], ALIKE=null, ANALYSIS=null, GHOST=null, BOUNDARY=null;
+let INTERS=[], INTER_ROWS=[], ALIKE=null, TRIVIA=null, triviaFor=-1, ANALYSIS=null, GHOST=null, BOUNDARY=null;
 const ui = { sel:[], box:null, classOff:new Set(), statusOff:new Set(), colorMode:"grid", dead:false, ghost:false, tool:"pan", piecesOf:null, focusPiece:-1, interMarks:[], interSegs:new Set() };
 const view = { x:0, y:0, s:0.01 };
 let colors = {};
@@ -1261,6 +1390,7 @@ function recompute(){
     LISTS=notableLists(NET, ELIG, INTERS); renderLists();
     ANALYSIS=streetAnalysis(NET, ELIG, INTERS); renderAnalysis();
     GHOST=computeGhost(NET, ELIG, BOUNDARY);
+    TRIVIA=null; if (triviaFor>=0) renderTrivia(triviaFor);
   }
   const m=new Uint8Array(NET.n), sel=new Set(ui.sel), b=ui.box;
   for (let i=0;i<NET.n;i++){
@@ -1475,17 +1605,18 @@ function selectionBounds(){
   return b;
 }
 function select(js, {fitTo=true}={}){
-  ui.sel=[...new Set(js)]; ui.focusPiece=-1; ui.interMarks=[]; ui.interSegs=new Set(); $("ident").hidden=true;
+  askEdited=false; ui.sel=[...new Set(js)]; ui.focusPiece=-1; ui.interMarks=[]; ui.interSegs=new Set(); $("ident").hidden=true;
   recompute(); if (fitTo) fit(selectionBounds()||NET.bounds);
 }
 function renderSel(){
+  updateTriviaButton();
   $("selRow").hidden = !ui.sel.length;
   $("selChips").innerHTML = ui.sel.map((j,k)=>`<span class="selchip" style="--sw:${selColor(k)}"><i></i>${esc(pretty(NET.names[j]))}<button type="button" data-j="${j}" aria-label="Remove ${esc(pretty(NET.names[j]))}">×</button></span>`).join("");
 }
 $("selChips").onclick=e=>{ const j=e.target.dataset.j; if (j===undefined) return; select(ui.sel.filter(x=>x!==+j),{fitTo:false}); };
 $("btnWhole").onclick=()=>{ select([],{fitTo:false}); fit(NET.bounds); say(""); history.replaceState(null, "", location.pathname); };
 $("btnClear").onclick=()=>$("btnWhole").click();
-function say(html){ $("answer").innerHTML=html; }
+function say(html){ triviaFor=-1; $("answer").innerHTML=html; }
 
 function renderLists(){
   const box=$("lists"); box.querySelectorAll("button").forEach(b=>b.remove());
@@ -1554,6 +1685,39 @@ const EXAMPLES = ["Longest streets","Shortest streets","Most interrupted","Most 
   "List all streets alphabetically","Streets starting with W","Fewest intersections","Most isolated streets","Compare Clark and Lincoln"];
 for (const q of EXAMPLES){ const b=document.createElement("button"); b.type="button"; b.className="chip ex"; b.textContent=q; b.onclick=()=>{ $("ask").value=q; runQuery(q); }; $("examples").appendChild(b); }
 
+/* Grid trivia: facts about one street, rarest first */
+let askEdited=false;   // typed since the last selection, so the text is newer than what's on the map
+function triviaTarget(){
+  if (!NET) return -1;
+  if (askEdited && ask.value.trim()) return oneStreet(NET, ask.value);
+  return ui.sel.length===1 ? ui.sel[0] : oneStreet(NET, ask.value);
+}
+function updateTriviaButton(){
+  const j=triviaTarget(), b=$("btnTrivia"); b.disabled = j<0;
+  b.title = j<0 ? "Type or pick one street first" : `Grid trivia for ${pretty(NET.names[j])}`;
+}
+function renderTrivia(j){
+  TRIVIA ??= triviaTable(NET, ELIG, INTERS, ANALYSIS, ALIKE, BOUNDARY);
+  const facts=streetTrivia(TRIVIA, j), nm=`<strong>${esc(pretty(NET.names[j]))}</strong>`;
+  if (!facts.length) say(`No trivia for ${nm}: it covers ordinary public streets that pass the class/status filters below.`);
+  else {
+    const names = js => { const a=js.slice(0,js.length>5?4:5).map(k=>`<a href="#" data-j="${k}">${esc(pretty(NET.names[k]))}</a>`); if (js.length>5) a.push(`${js.length-4} others`);
+      return a.length>2 ? a.slice(0,-1).join(", ")+", and "+a[a.length-1] : a.join(" and "); };
+    const odds = f => { const n=f.pool/f.count; return n<1.5 ? "common" : `1 in ${fmt(n, n<9.95 && Math.round(n*10)%10 ? 1 : 0)}`; };
+    const list = fs => `<ol>${fs.map(f=>`<li>${esc(f.text).replace("{}",()=>names(f.streets))} <small>· ${odds(f)}</small></li>`).join("")}</ol>`;
+    const rest=facts.filter(f=>!f.top);
+    say(`Grid trivia for ${nm}, rarest first:${list(facts.filter(f=>f.top))}` +
+      (rest.length ? `<details><summary>${rest.length} more</summary>${list(rest)}</details>` : "") +
+      `<small>“1 in 50” means one street in 50 is at least that extreme, ties included.</small>`);
+  }
+  triviaFor=j;
+}
+function showTrivia(j){
+  select([j]); renderTrivia(j);
+  $("answer").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block:"nearest"});
+}
+$("btnTrivia").onclick=()=>{ const j=triviaTarget(); if (j>=0) runQuery(`trivia ${pretty(NET.names[j])}`); };
+
 function runQuery(text){
   hideSuggest(); if (!NET) return;
   const r=parseQuery(NET, LISTS, text);
@@ -1565,6 +1729,7 @@ function runQuery(text){
   if (r.kind==="intersections"){ showIntersections(r.mode, r.degree); return; }
   if (r.kind==="diagSix"){ showDiagSix(r.sort); return; }
   if (r.kind==="az"){ showAZ(); return; }
+  if (r.kind==="trivia"){ if (r.j>=0) showTrivia(r.j); else say("Which street? Name one, e.g. “trivia Ancona”."); return; }
   if (r.kind==="letter"){ showLetter(r.letter); return; }
   if (r.kind==="streets"){
     select(r.names);
@@ -1600,7 +1765,7 @@ function showSuggest(){
   sug.hidden=false; ask.setAttribute("aria-expanded","true");
 }
 function pickSuggest(k){ const j=sugItems[k]; if (j===undefined) return; ask.value=pretty(NET.names[j]); hideSuggest(); runQuery(NET.names[j]); }
-ask.addEventListener("input", ()=>{ sugAt=-1; showSuggest(); });
+ask.addEventListener("input", ()=>{ sugAt=-1; askEdited=true; updateTriviaButton(); showSuggest(); });
 ask.addEventListener("focus", ()=>{ if (ask.value) showSuggest(); });
 ask.addEventListener("keydown", e=>{
   if (sug.hidden||!sugItems.length) { if (e.key==="Escape") hideSuggest(); return; }
