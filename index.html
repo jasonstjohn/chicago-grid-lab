@@ -816,7 +816,7 @@ function streetExtent(N, feats){
   const a=0.5*Math.atan2(2*sxy, sxx-syy), ux=Math.cos(a), uy=Math.sin(a);
   let lo=Infinity, hi=-Infinity;
   for (const i of feats) for (let v=N.off[i]; v<N.off[i+1]; v++){ const t=(N.xy[v*2]-mx)*ux+(N.xy[v*2+1]-my)*uy; if (t<lo) lo=t; if (t>hi) hi=t; }
-  return { extent: hi-lo, cx: mx, cy: my };
+  return { extent: hi-lo, cx: mx, cy: my, ux, uy };
 }
 function shortestStreets(N){
   const out=[];
@@ -869,43 +869,43 @@ function geoCompare(a, b){
 }
 function geoOrder(N, js, elig){ const g=new Map(js.map(j=>[j,streetGeo(N,j,elig)])); return js.slice().sort((a,b)=>geoCompare(g.get(a),g.get(b))); }
 function matchBase(N, keys){ const set=new Set(keys); const out=[]; N.baseNames.forEach((b,j)=>{ if (set.has(b) && !/ PL$/i.test(N.keys[j]) && N.sL[j]>FT_MI*0.5) out.push(j); }); return out.sort((a,b)=>N.sL[b]-N.sL[a]); }
-/* Side-jogs: a sharp turn, a short run (under 260 ft - about a block), then a sharp turn back to roughly
-   the original heading. Distinct from "crooked" (an overall low straightness index, ie gradual curving) -
-   a jog is a street that's dead straight except for a few abrupt lateral steps. Checked two ways, since the
-   city's data sometimes draws a jog as wiggles inside one LineString and sometimes splits it into its own
-   short segment at the jog: (1) walk each feature's own vertex chain, and (2) for each short segment, look
-   at whatever single same-street segment attaches at each end. */
-const JOG_MAX_FT = 260, JOG_TURN_MIN = 35, JOG_NET_MAX = 20;
-function countJogs(N, feats){
-  let jogs=0;
-  const nodeKey=(x,y)=>Math.round(x)*1e7+Math.round(y);
-  const byNode=new Map(), chord=new Map();
-  for (const i of feats){
-    const edges=[];
-    for (let v=N.off[i]; v<N.off[i+1]-1; v++){
-      const dx=N.xy[(v+1)*2]-N.xy[v*2], dy=N.xy[(v+1)*2+1]-N.xy[v*2+1], len=Math.hypot(dx,dy);
-      if (len<8) continue;
-      edges.push({ ang: Math.atan2(dy,dx)*180/Math.PI, len });
-    }
-    for (let k=0; k<edges.length-2; k++){
-      const a=edges[k], b=edges[k+1], c=edges[k+2];
-      if (b.len>JOG_MAX_FT) continue;
-      if (angDiff(a.ang,b.ang)>JOG_TURN_MIN && angDiff(b.ang,c.ang)>JOG_TURN_MIN && angDiff(a.ang,c.ang)<JOG_NET_MAX) jogs++;
-    }
-    const x0=N.ep[i*4], y0=N.ep[i*4+1], x1=N.ep[i*4+2], y1=N.ep[i*4+3];
-    const dx=x1-x0, dy=y1-y0, len=Math.hypot(dx,dy); if (!len) continue;
-    chord.set(i, { ang: Math.atan2(dy,dx)*180/Math.PI, len });
-    for (const [x,y] of [[x0,y0],[x1,y1]]){ const k=nodeKey(x,y); if (!byNode.has(k)) byNode.set(k,[]); byNode.get(k).push(i); }
+/* Side-jogs: where a street stops at a cross street and picks up again farther along that same cross
+   street, as 18th St does at Halsted. The connecting piece usually carries the cross street's name, so
+   this lines up the street's own pieces instead of looking for a Z in them - the method of the Python
+   continuity(): walk the segments along the street's axis and compare each start with the nearest end
+   within GAP_FT behind it. Unlike the Python, both ends must touch one shared cross street, which drops
+   curves and gaps at parks or rail lines. A jog drawn entirely under the street's own name is missed. */
+const JOG_MIN_FT = 15;   // digitizing noise floor, same as the Python
+function nodeNames(N, elig){
+  const at=new Map();
+  for (let i=0;i<N.n;i++) if (elig[i]) for (const e of [0,2]){
+    const k=Math.round(N.ep[i*4+e])*1e7+Math.round(N.ep[i*4+e+1]);
+    if (!at.has(k)) at.set(k,new Set()); at.get(k).add(N.nameIdx[i]);
   }
+  return at;
+}
+function sideJogs(N, feats, at){   // -> [{ ft, via }], one per cross street
+  if (!feats.length) return [];
+  const { ux, uy }=streetExtent(N,feats), self=N.nameIdx[feats[0]], unnamed=N.nameMap.get("(unnamed)"), runs=[];
   for (const i of feats){
-    const sb = chord.get(i); if (!sb || sb.len>JOG_MAX_FT) continue;
-    const x0=N.ep[i*4], y0=N.ep[i*4+1], x1=N.ep[i*4+2], y1=N.ep[i*4+3];
-    const n0=(byNode.get(nodeKey(x0,y0))||[]).filter(s=>s!==i), n1=(byNode.get(nodeKey(x1,y1))||[]).filter(s=>s!==i);
-    if (n0.length!==1 || n1.length!==1) continue;   // a simple link, one neighbor on each side - not a branch point
-    const a=chord.get(n0[0]), c=chord.get(n1[0]); if (!a || !c) continue;
-    if (angDiff(a.ang,sb.ang)>JOG_TURN_MIN && angDiff(sb.ang,c.ang)>JOG_TURN_MIN && angDiff(a.ang,c.ang)<JOG_NET_MAX) jogs++;
+    const cx=N.ep[i*4+2]-N.ep[i*4], cy=N.ep[i*4+3]-N.ep[i*4+1], len=Math.hypot(cx,cy);
+    if (!len || Math.abs(cx*ux+cy*uy)<0.5*len) continue;   // runs across the axis: a connector, not the street
+    const ends=[0,2].map(e=>{ const x=N.ep[i*4+e], y=N.ep[i*4+e+1]; return { a:x*ux+y*uy, t:y*ux-x*uy, k:Math.round(x)*1e7+Math.round(y) }; }).sort((p,q)=>p.a-q.a);
+    runs.push({ lo:ends[0], hi:ends[1] });
   }
-  return jogs;
+  runs.sort((p,q)=>p.lo.a-q.lo.a||p.hi.a-q.hi.a);
+  const found=new Map(); let behind=[];
+  for (const r of runs){
+    behind=behind.filter(b=>b.hi.a>=r.lo.a-GAP_FT);
+    let near=null, ft=Infinity;   // nearest end, so each side of a divided street matches its own continuation
+    for (const b of behind) if (b.hi.a<=r.lo.a+1){ const d=Math.abs(b.hi.t-r.lo.t); if (d<ft){ ft=d; near=b; } }
+    if (near && ft>JOG_MIN_FT){
+      const there=at.get(r.lo.k)||new Set(), via=[...(at.get(near.hi.k)||[])].find(k=>k!==self && k!==unnamed && there.has(k));
+      if (via!==undefined && !(found.get(via)<=ft)) found.set(via,ft);
+    }
+    behind.push(r);
+  }
+  return [...found].map(([via,ft])=>({ via, ft }));
 }
 function notableLists(N, elig, inters){
   const named = [...N.names.keys()].filter(j => N.names[j]!=="(unnamed)" && !/^\d+ [NSEW]$/.test(N.names[j]));
@@ -961,10 +961,11 @@ function notableLists(N, elig, inters){
   const isolated = J.filter(j=>!isOddName(N.keys[j].toUpperCase()) && !isRampStreet(N,j,elig))
     .map(j=>[j, meets.has(j) ? meets.get(j).size : 0]).filter(([,c])=>c<=1).sort((a,b)=>a[1]-b[1]||N.sL[b[0]]-N.sL[a[0]]);
   lists.push({ id:"isolated", label:"Most isolated", desc:"streets that meet 0 or 1 other streets (distinct streets, not intersection nodes - crossing the same street twice only counts once)", names: isolated.map(x=>x[0]), extra: new Map(isolated), extraUnit:"other streets met", open:"fewInterDetails" });
-  // Side-jogs: a sharp turn, a short run, then a sharp turn back - counted per street and per mile of end-to-end distance
-  const jogCand = J.filter(j=>N.sL[j]>FT_MI/4 && !isOddName(N.keys[j].toUpperCase()) && !isRampStreet(N,j,elig)).map(j=>{ const feats=eligibleFeats(N,j,elig); const n=countJogs(N,feats); return n>0 ? [j,n,feats] : null; }).filter(Boolean);
+  // Side-jogs, counted per street and per mile of end-to-end distance
+  const at = nodeNames(N,elig);
+  const jogCand = J.filter(j=>N.sL[j]>FT_MI/4 && !isOddName(N.keys[j].toUpperCase()) && !isRampStreet(N,j,elig)).map(j=>{ const feats=eligibleFeats(N,j,elig), n=sideJogs(N,feats,at).length; return n>0 ? [j,n,feats] : null; }).filter(Boolean);
   const jogsTop = jogCand.slice().sort((a,b)=>b[1]-a[1]||N.sL[b[0]]-N.sL[a[0]]).slice(0,12);
-  lists.push({ id:"jogs", label:"Most side-jogs", desc:"streets with the most sharp-turn/short-run/sharp-turn-back jogs", names: jogsTop.map(x=>x[0]), extra: new Map(jogsTop.map(([j,n])=>[j,n])), extraUnit:"jogs" });
+  lists.push({ id:"jogs", label:"Most side-jogs", desc:"streets that most often stop at a cross street and resume farther along it", names: jogsTop.map(x=>x[0]), extra: new Map(jogsTop.map(([j,n])=>[j,n])), extraUnit:"jogs" });
   const jogsRate = jogCand.map(([j,n,feats])=>{ const ext=streetExtent(N,feats).extent; return ext>0 ? [j, +(n/(ext/FT_MI)).toFixed(2)] : null; }).filter(Boolean).sort((a,b)=>b[1]-a[1]).slice(0,12);
   lists.push({ id:"jogs-rate", label:"Most side-jogs per mile", desc:"side-jogs divided by the street's straight-line end-to-end distance", names: jogsRate.map(x=>x[0]), extra: new Map(jogsRate), extraUnit:"jogs/mi end-to-end" });
   return lists.filter(l=>l.names.length || l.short);
@@ -1100,7 +1101,7 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
   const meets=link(inters), syl=link(alike.syllable), letter=link(alike.letter);
   const inter=new Map(analysis.fewInter.map(r=>[r.j,r.count])), five=new Map();
   for (const n of inters) if (n.deg>=5) for (const j of n.names) five.set(j,(five.get(j)||0)+1);
-  const S=new Map();
+  const S=new Map(), here=nodeNames(N,elig);
   for (const j of J){
     const feats=eligibleFeats(N,j,elig), extent=streetExtent(N,feats).extent, seen=new Set(); let dead=0, edge=0;
     for (const i of feats) for (const e of [0,2]){
@@ -1109,7 +1110,7 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
       if (boundary && distToBoundary(boundary,x,y)<=DEAD_END_BOUNDARY_TOL_FT) edge++; else dead++;
     }
     const types = N.typeField ? [...new Set(feats.map(i=>String(N.props[i][N.typeField]??"").trim()).filter(t=>t && !ODD_TYPES.has(t.toUpperCase())))] : [];
-    S.set(j,{ extent, dead, edge, types, pieces:pieceGroups(N,feats).length, block:Math.max(...feats.map(i=>N.len[i])) });
+    S.set(j,{ jogs:sideJogs(N,feats,here).sort((a,b)=>b.ft-a.ft), extent, dead, edge, types, pieces:pieceGroups(N,feats).length, block:Math.max(...feats.map(i=>N.len[i])) });
   }
   const all = f => new Map(J.map(j=>[j,f(j)]));
   const some = f => new Map(J.map(j=>[j,f(j)]).filter(([,v])=>v!==null));
@@ -1133,6 +1134,9 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
   M("breaks", some(j=>S.get(j).pieces>1?S.get(j).pieces:null), (r,v)=>`Comes in ${v} separate pieces${r.also("most")}`);
   M("breaks", some(j=>{ const x=S.get(j), g=1-N.sL[j]/x.extent; return x.pieces>1 && g>0.005 ? g : null; }), (r,v)=>`${Math.round(v*100)}% of its end-to-end span has no street at all, ${r("largest share missing")}`);
   M("breaks", some(j=>S.get(j).pieces===1?S.get(j).extent:null), (r,v)=>`${r("longest")} street with no breaks, ${mi(v)}`).own=true;
+  // Side-jogs
+  M("jogs", some(j=>S.get(j).jogs[0]?.ft??null), (r,v)=>`Has ${r("largest")} side jog of any street, ${mi(v)} along {}`).streets=j=>[S.get(j).jogs[0].via];
+  M("jogs", some(j=>S.get(j).jogs.length||null), (r,v)=>`Jogs sideways at ${s(v,"cross street")}${r.also("most")}: {}`).streets=j=>S.get(j).jogs.map(g=>g.via);
   // Ends
   M("ends", some(j=>S.get(j).dead||null), (r,v)=>`Has ${s(v,"dead end")}${r.also("most")}`);
   M("ends", some(j=>S.get(j).edge||null), (r,v)=>`Runs out at the city limit in ${s(v,"place")}${r.also("most")}`);
