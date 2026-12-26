@@ -884,10 +884,32 @@ function nodeNames(N, elig){
   }
   return at;
 }
+/* Parallel sections: a separate piece running alongside a longer piece of its own street rather than
+   continuing it, like Morgan's in Washington Park. Alongside = most of the piece's span along the
+   street's axis is already covered by the longer one. In the data that is 98-100% or at most 35%, so the
+   half-way cutoff isn't delicate. */
+function parallelSections(N, feats){   // -> [{ feats, len, ft to the piece it runs beside }]
+  const groups=pieceGroups(N,feats); if (groups.length<2) return [];
+  const { ux, uy }=streetExtent(N,feats);
+  const pieces=groups.map(fs=>{
+    const pts=[]; let lo=Infinity, hi=-Infinity, len=0;
+    for (const i of fs){ len+=N.len[i]; for (let v=N.off[i]; v<N.off[i+1]; v++){ const x=N.xy[v*2], y=N.xy[v*2+1], a=x*ux+y*uy; pts.push([x,y]); if (a<lo) lo=a; if (a>hi) hi=a; } }
+    return { feats:fs, pts, lo, hi, len };
+  }).sort((a,b)=>b.len-a.len);
+  const out=[];
+  pieces.forEach((p,k)=>{
+    const beside=pieces.slice(0,k).filter(q=>Math.min(p.hi,q.hi)-Math.max(p.lo,q.lo) > (p.hi-p.lo)/2); if (!beside.length) return;
+    let ft=Infinity; for (const q of beside) for (const [x,y] of p.pts) for (const [u,v] of q.pts) ft=Math.min(ft,Math.hypot(x-u,y-v));
+    out.push({ feats:p.feats, len:p.len, ft });
+  });
+  return out;
+}
 function sideJogs(N, feats, at){   // -> [{ ft, via }], one per cross street
   if (!feats.length) return [];
+  const aside=new Set(parallelSections(N,feats).flatMap(p=>p.feats));   // beside the street, not a continuation of it
   const { ux, uy }=streetExtent(N,feats), self=N.nameIdx[feats[0]], unnamed=N.nameMap.get("(unnamed)"), runs=[];
   for (const i of feats){
+    if (aside.has(i)) continue;
     const cx=N.ep[i*4+2]-N.ep[i*4], cy=N.ep[i*4+3]-N.ep[i*4+1], len=Math.hypot(cx,cy);
     if (!len || Math.abs(cx*ux+cy*uy)<0.5*len) continue;   // runs across the axis: a connector, not the street
     const ends=[0,2].map(e=>{ const x=N.ep[i*4+e], y=N.ep[i*4+e+1]; return { a:x*ux+y*uy, t:y*ux-x*uy, k:Math.round(x)*1e7+Math.round(y) }; }).sort((p,q)=>p.a-q.a);
@@ -1110,7 +1132,7 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
       if (boundary && distToBoundary(boundary,x,y)<=DEAD_END_BOUNDARY_TOL_FT) edge++; else dead++;
     }
     const types = N.typeField ? [...new Set(feats.map(i=>String(N.props[i][N.typeField]??"").trim()).filter(t=>t && !ODD_TYPES.has(t.toUpperCase())))] : [];
-    S.set(j,{ jogs:sideJogs(N,feats,here).sort((a,b)=>b.ft-a.ft), extent, dead, edge, types, pieces:pieceGroups(N,feats).length, block:Math.max(...feats.map(i=>N.len[i])) });
+    S.set(j,{ aside:parallelSections(N,feats).sort((a,b)=>b.ft-a.ft)[0], jogs:sideJogs(N,feats,here).sort((a,b)=>b.ft-a.ft), extent, dead, edge, types, pieces:pieceGroups(N,feats).length, block:Math.max(...feats.map(i=>N.len[i])) });
   }
   const all = f => new Map(J.map(j=>[j,f(j)]));
   const some = f => new Map(J.map(j=>[j,f(j)]).filter(([,v])=>v!==null));
@@ -1134,6 +1156,8 @@ function triviaTable(N, elig, inters, analysis, alike, boundary){
   M("breaks", some(j=>S.get(j).pieces>1?S.get(j).pieces:null), (r,v)=>`Comes in ${v} separate pieces${r.also("most")}`);
   M("breaks", some(j=>{ const x=S.get(j), g=1-N.sL[j]/x.extent; return x.pieces>1 && g>0.005 ? g : null; }), (r,v)=>`${Math.round(v*100)}% of its end-to-end span has no street at all, ${r("largest share missing")}`);
   M("breaks", some(j=>S.get(j).pieces===1?S.get(j).extent:null), (r,v)=>`${r("longest")} street with no breaks, ${mi(v)}`).own=true;
+  const aside=some(j=>S.get(j).aside?.ft??null);
+  M("parallel", aside, (r,v,j)=>`Has a free-floating parallel section, ${mi(S.get(j).aside.len)} long, running alongside the rest of the street from ${mi(v)} away. Only ${aside.size} streets have one, and this is ${r("farthest off")}`);
   // Side-jogs
   M("jogs", some(j=>S.get(j).jogs[0]?.ft??null), (r,v)=>`Has ${r("largest")} side jog of any street, ${mi(v)} along {}`).streets=j=>[S.get(j).jogs[0].via];
   M("jogs", some(j=>S.get(j).jogs.length||null), (r,v)=>`Jogs sideways at ${s(v,"cross street")}${r.also("most")}: {}`).streets=j=>S.get(j).jogs.map(g=>g.via);
